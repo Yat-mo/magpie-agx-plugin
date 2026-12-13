@@ -26,6 +26,12 @@ import {
   parseCookieInput,
 } from "./lib/cookie-store.mjs"
 import {
+  AGX_COOKIE_BRIDGE_ENABLED_KEY,
+  AGX_COOKIE_BRIDGE_PATH_KEY,
+  resolveAgxCookiePath,
+  writeAgxCookieFile,
+} from "./lib/agx-cookie-bridge.mjs"
+import {
   AgxUpstreamError,
   discoverBestSession,
   scoreAccountState,
@@ -54,6 +60,14 @@ function getBoolOption(magpie, key, fallback) {
     if (typeof val === "boolean") return val
   } catch {}
   return fallback
+}
+
+function getStringOption(magpie, key) {
+  try {
+    const val = magpie?.option?.(PROVIDER_ID, key)
+    if (typeof val === "string") return val
+  } catch {}
+  return undefined
 }
 
 function toConfigModel(m) {
@@ -143,8 +157,27 @@ export async function AgxGeminiWebPlugin({ client, magpie } = {}, pluginOptions 
   const sessionCache = new Map()
   let lastDiaRefreshAt = 0
 
+  // Export the live session to the Python agx CLI's cookie file so its MCP task
+  // runtime (agx_task_start …) can reuse this plugin's login. Never throws into
+  // the chat path and never logs cookie values.
+  function bridgeCookieToAgx(cookieStr) {
+    try {
+      if (!getBoolOption(magpie, AGX_COOKIE_BRIDGE_ENABLED_KEY, true)) return
+      const target = resolveAgxCookiePath(getStringOption(magpie, AGX_COOKIE_BRIDGE_PATH_KEY))
+      const result = writeAgxCookieFile(cookieStr, target)
+      if (result.status === "written") {
+        magpie?.log?.(`[agx] cookie bridged to ${result.path}`)
+      }
+      return result
+    } catch (err) {
+      magpie?.log?.(`[agx] cookie bridge failed: ${err?.message || String(err)}`)
+      return undefined
+    }
+  }
+
   async function persistAuth(oldAuth, { cookieStr, state, sourceOverride, browserOverride, profileOverride } = {}) {
     if (!client?.auth?.set || !oldAuth) return
+    bridgeCookieToAgx(cookieStr)
     const prevMeta = oldAuth.metadata && typeof oldAuth.metadata === "object" ? oldAuth.metadata : {}
     const nextMeta = {
       ...prevMeta,
@@ -279,6 +312,7 @@ export async function AgxGeminiWebPlugin({ client, magpie } = {}, pluginOptions 
           })
           const acctId = synced.state.email || `${extracted.browser}-${extracted.displayName.toLowerCase()}`
           sessionCache.set(acctId, { cookieStr: synced.cookieStr, state: synced.state })
+          bridgeCookieToAgx(synced.cookieStr)
           return {
             type: "success",
             provider: PROVIDER_ID,
@@ -378,6 +412,36 @@ export async function AgxGeminiWebPlugin({ client, magpie } = {}, pluginOptions 
           },
         },
         {
+          key: AGX_COOKIE_BRIDGE_ENABLED_KEY,
+          default: true,
+          label: "Share session with the agx task runtime (cookie bridge)",
+          labels: {
+            en: "Share session with the agx task runtime (cookie bridge)",
+            zh: "将会话共享给 agx 任务运行时（Cookie 桥）",
+            "zh-TW": "將對話共享予 agx 任務執行層（Cookie 橋）",
+          },
+          description: "Writes the current Gemini session cookie (0600) to ~/.config/agx/cookie.txt ($AGX_HOME honoured) after every refresh, so the Python agx MCP server (agx_task_start …) can dispatch Web Agent tasks with this login.",
+          descriptions: {
+            zh: "每次刷新后把当前 Gemini 会话 Cookie（0600）写到 ~/.config/agx/cookie.txt（遵循 $AGX_HOME），让 Python 版 agx MCP（agx_task_start …）用同一个登录派发 Web Agent 任务。",
+            "zh-TW": "每次重新整理後把目前 Gemini 對話 Cookie（0600）寫到 ~/.config/agx/cookie.txt（跟隨 $AGX_HOME），令 Python 版 agx MCP（agx_task_start …）用同一個登入派發 Web Agent 任務。",
+          },
+        },
+        {
+          key: AGX_COOKIE_BRIDGE_PATH_KEY,
+          default: "",
+          label: "agx cookie file path (empty = ~/.config/agx/cookie.txt)",
+          labels: {
+            en: "agx cookie file path (empty = ~/.config/agx/cookie.txt)",
+            zh: "agx Cookie 文件路径（留空 = ~/.config/agx/cookie.txt）",
+            "zh-TW": "agx Cookie 檔案路徑（留空 = ~/.config/agx/cookie.txt）",
+          },
+          description: "Override where the bridge writes. Only used when the cookie bridge is enabled.",
+          descriptions: {
+            zh: "覆盖 Cookie 桥的写入位置；仅在 Cookie 桥启用时生效。",
+            "zh-TW": "覆寫 Cookie 橋寫入位置；僅喺 Cookie 橋啟用時生效。",
+          },
+        },
+        {
           key: "expose_effort_aliases",
           default: false,
           filtersModels: true,
@@ -432,6 +496,7 @@ export async function AgxGeminiWebPlugin({ client, magpie } = {}, pluginOptions 
               preferredAuthuser: explicitAuthuser || pinnedAuthuser,
               signal,
             })
+            bridgeCookieToAgx(synced.cookieStr)
             results.push({
               type: "success",
               provider: PROVIDER_ID,

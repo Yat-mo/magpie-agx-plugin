@@ -15,7 +15,8 @@
     "lib"
   ],
   "scripts": {
-    "test": "bun test test/plugin.test.mjs"
+    "test": "bun test",
+    "bridge-cookies": "bun scripts/bridge-cookies.mjs"
   },
   "engines": {
     "node": ">=22",
