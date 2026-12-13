@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -16,9 +16,17 @@ const FAKE_COOKIE =
   "__Secure-1PSID=zzTEST_PSIDzz; __Secure-1PSIDTS=FAKE_TS_VALUE_456; SAPISID=FAKE_SAPISID_789; other=x"
 const SECRET = "zzTEST_PSIDzz"
 
+const TMP_DIRS = []
+
 function tmpDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "agx-bridge-test-"))
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agx-bridge-test-"))
+  TMP_DIRS.push(dir)
+  return dir
 }
+
+afterEach(() => {
+  for (const dir of TMP_DIRS.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
+})
 
 describe("agx-cookie-bridge > resolveAgxCookiePath", () => {
   function withEnv(env, fn) {
