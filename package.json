@@ -1,0 +1,42 @@
+{
+  "name": "magpie-agx-gemini-web",
+  "version": "0.1.0",
+  "description": "Magpie provider plugin bridging Gemini Web Agent (gemini.google.com/agent) via Dia/Chromium session cookies to OpenAI Responses, Chat Completions, and Anthropic Messages.",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": {
+    "./server": "./opencode.mjs",
+    ".": "./index.mjs"
+  },
+  "files": [
+    "package.json",
+    "opencode.mjs",
+    "index.mjs",
+    "lib"
+  ],
+  "scripts": {
+    "test": "bun test test/plugin.test.mjs"
+  },
+  "engines": {
+    "node": ">=22",
+    "magpie": ">=0.1.1340"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "opencode",
+    "opencode-plugin",
+    "agx",
+    "gemini-web"
+  ],
+  "license": "MIT",
+  "magpie": {
+    "name": "AGX · Gemini Web",
+    "summary": {
+      "en": "Bridges your Gemini Web Agent pool (4 Carbon / Neon / Hydrogen) directly into Magpie & Alma via Dia Personal or Cookie/cURL sign-in, with text-only capability metadata, streaming thoughts, and hardened client tool-calling.",
+      "zh": "将 Gemini 网页版 Agent 配额池（4 Carbon / Neon / Hydrogen）直接接入 Magpie 与 Alma，支持 Dia (Personal) 一键导入或粘贴 Cookie/cURL、纯文本能力声明、流式思考与加固工具调用。",
+      "zh-TW": "將 Gemini 網頁版 Agent 配額池（4 Carbon / Neon / Hydrogen）直接接入 Magpie 與 Alma，支援 Dia (Personal) 一鍵匯入或貼上 Cookie/cURL、純文字能力宣告、串流思考與加固工具呼叫。"
+    },
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDAgMTAwIj48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImciIHgxPSIwJSIgeTE9IjAlIiB4Mj0iMTAwJSIgeTI9IjEwMCUiPjxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiMwZDk0ODgiLz48c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiM0ZjQ2ZTUiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB4PSI0IiB5PSI0IiB3aWR0aD0iOTIiIGhlaWdodD0iOTIiIHJ4PSIyMiIgZmlsbD0iIzBmMTcyYSIvPjxwYXRoIGQ9Ik01MCAxOEM1NCAzOCA2MiA0NiA4MiA1MEM2MiA1NCA1NCA2MiA1MCA4MkM0NiA2MiAzOCA1NCAxOCA1MEMzOCA0NiA0NiAzOCA1MCAxOFoiIGZpbGw9InVybCgjZykiLz48Y2lyY2xlIGN4PSI1MCIgY3k9IjUwIiByPSI3IiBmaWxsPSIjZmZmZmZmIi8+PC9zdmc+"
+  }
+}
