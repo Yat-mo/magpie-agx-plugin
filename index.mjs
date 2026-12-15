@@ -699,22 +699,36 @@ export async function AgxGeminiWebPlugin({ client, magpie } = {}, pluginOptions 
                 await persistAuth(freshStored, { cookieStr: activeCookie, state: activeState })
               }
 
+              // A completed-but-silent turn used to vanish without a trace; log the
+              // diagnostics fingerprint (body head capped at 300 chars, no cookies).
+              const noteEmptyTurn = (result) => {
+                if (result && result.emittedAnyOutput === false) {
+                  const d = result.diagnostics || {}
+                  magpie?.log?.(
+                    `[agx] empty turn: phase=${d.finalPhase || "unknown"}, parseFailures=${d.parseFailures ?? 0}, discardedTailChars=${d.discardedTailChars ?? 0}, emptyCompleted=${Boolean(result.emptyCompleted)}, rawPrefixHead=${JSON.stringify(String(d.rawPrefixHead || ""))}`,
+                  )
+                }
+                return result
+              }
+
               try {
-                return await streamGeminiTurn({
-                  prompt,
-                  model,
-                  effort,
-                  state: activeState,
-                  cookieStr: activeCookie,
-                  agentMode,
-                  defaultMaxEffort,
-                  signal: turnSignal,
-                  onDelta: (d) => {
-                    if (d.thoughtDelta || d.textDelta) emittedAny = true
-                    return onDelta?.(d)
-                  },
-                  onSessionUpdate,
-                })
+                return noteEmptyTurn(
+                  await streamGeminiTurn({
+                    prompt,
+                    model,
+                    effort,
+                    state: activeState,
+                    cookieStr: activeCookie,
+                    agentMode,
+                    defaultMaxEffort,
+                    signal: turnSignal,
+                    onDelta: (d) => {
+                      if (d.thoughtDelta || d.textDelta) emittedAny = true
+                      return onDelta?.(d)
+                    },
+                    onSessionUpdate,
+                  }),
+                )
               } catch (err) {
                 if (!emittedAny && err?.signIn === "expired" && autoRefreshDia && !turnSignal?.aborted) {
                   const ref = await tryRefreshFromDia(freshStored, { signal: turnSignal }).catch(() => null)
@@ -722,18 +736,20 @@ export async function AgxGeminiWebPlugin({ client, magpie } = {}, pluginOptions 
                     activeCookie = ref.cookieStr
                     activeState = ref.state
                     sess = { cookieStr: activeCookie, state: activeState }
-                    return await streamGeminiTurn({
-                      prompt,
-                      model,
-                      effort,
-                      state: activeState,
-                      cookieStr: activeCookie,
-                      agentMode,
-                      defaultMaxEffort,
-                      signal: turnSignal,
-                      onDelta,
-                      onSessionUpdate,
-                    })
+                    return noteEmptyTurn(
+                      await streamGeminiTurn({
+                        prompt,
+                        model,
+                        effort,
+                        state: activeState,
+                        cookieStr: activeCookie,
+                        agentMode,
+                        defaultMaxEffort,
+                        signal: turnSignal,
+                        onDelta,
+                        onSessionUpdate,
+                      }),
+                    )
                   }
                 }
                 throw err

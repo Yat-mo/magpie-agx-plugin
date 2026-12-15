@@ -25,6 +25,7 @@ import {
   resolveModelAndEffort,
   discoverBestSession,
   scoreAccountState,
+  streamGeminiTurn,
 } from "../lib/gemini-bg3.mjs"
 import {
   StopSequenceFilter,
@@ -131,6 +132,82 @@ describe("gemini-bg3", () => {
     expect(d2.textDelta).toBe(" world!")
     expect(d1.thoughtDelta + d2.thoughtDelta).toContain("Step 1")
     expect(d1.thoughtDelta + d2.thoughtDelta).toContain("Checked")
+  })
+
+  test("fails loud on HTTP 200 streams that end empty without COMPLETED, flags truly-empty COMPLETED turns", async () => {
+    const state = {
+      graphql_xsrf: "tok",
+      rpc_prefix: "/_/BardChatUi",
+      bl: "boq_test",
+      account_locale: "en-US",
+      gql_sub_signature: "sig",
+      agent_supported: true,
+    }
+    const origFetch = globalThis.fetch
+    let mode = "broken_frames"
+    globalThis.fetch = async () => {
+      if (mode === "broken_frames") {
+        // A valid IN_PROGRESS frame with no text, then a balanced-but-invalid item:
+        // its parse fails and is dropped, phase never leaves IN_PROGRESS, zero output.
+        return new Response(
+          ")]}'\n[{\"data\":{\"generate\":{\"phase\":\"IN_PROGRESS\",\"turn\":{}}}}, {\"oops\": broken}]",
+          { status: 200 },
+        )
+      }
+      if (mode === "truncated_tail") {
+        // Frame cut mid-item: depth never returns to zero, so the tail is discarded.
+        return new Response(")]}'\n[{\"data\":{\"generate\":{\"phase\":\"IN_PROGRESS\",\"turn\":{\"response\":{\"modelRespo", {
+          status: 200,
+        })
+      }
+      // 200 + COMPLETED + empty modelResponses: legitimate empty, must not throw.
+      return new Response(
+        ")]}'\n[{\"data\":{\"generate\":{\"phase\":\"COMPLETED\",\"turn\":{\"response\":{\"modelResponses\":[]}}}}}]",
+        { status: 200 },
+      )
+    }
+
+    const runTurn = () =>
+      streamGeminiTurn({ prompt: "Ping", model: "gemini-4-test", state, cookieStr: "SAPISID=fake_test_cookie" })
+    try {
+      mode = "broken_frames"
+      await expect(runTurn()).rejects.toMatchObject({ name: "AgxUpstreamError", status: 502 })
+      try {
+        await runTurn()
+      } catch (err) {
+        expect(err.message).toContain("parseFailures=1")
+        expect(err.message).toContain("phase=IN_PROGRESS")
+        // Diagnostics fingerprint only — no request cookies or full body in the message.
+        expect(err.message).not.toContain("SAPISID")
+      }
+
+      mode = "truncated_tail"
+      try {
+        await runTurn()
+        throw new Error("expected truncated stream to fail loud")
+      } catch (err) {
+        expect(err.name).toBe("AgxUpstreamError")
+        expect(err.status).toBe(502)
+        expect(err.message).toContain("discardedTailChars=")
+      }
+
+      mode = "empty_completed"
+      const result = await runTurn()
+      expect(result.text).toBe("")
+      expect(result.emptyCompleted).toBe(true)
+      expect(result.diagnostics.finalPhase).toBe("COMPLETED")
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  test("diffRevisedText pins the current drop-delta behaviour on prefix rewrites without length gain", () => {
+    // Extension: appended text becomes the delta.
+    expect(IncrementalFrameDeltaTracker.diffRevisedText("Hello", "Hello world!")).toBe(" world!")
+    // Rewrite: prev replaced by a curr with a different head and no length gain — no
+    // anchor matches and curr is not longer, so the current behaviour returns "" and
+    // the revised text is silently dropped. Pinned as-is; changing it is a product call.
+    expect(IncrementalFrameDeltaTracker.diffRevisedText("Hello world!", "Goodbye")).toBe("")
   })
 
   test("resolves live account models and effort suffixes", () => {
@@ -243,10 +320,42 @@ describe("translator", () => {
     vis += fl.visible
     calls.push(...fl.calls)
 
-    expect(vis.trim()).toBe("Let me inspect that.")
+    // The valid call is extracted; the hallucinated envelope is now echoed back as a
+    // bounded error note (it used to vanish silently), so the model learns the name.
+    expect(vis).toContain("Let me inspect that.")
+    expect(vis).toContain('[unparsed tool envelope] Unknown tool "hallucinated_tool"')
+    expect(parser.rejectedEnvelopes.length).toBe(1)
+    expect(parser.rejectedEnvelopes[0].reason).toBe("unknown_tool")
     expect(calls.length).toBe(1)
     expect(calls[0].name).toBe("read_file")
     expect(calls[0].arguments).toEqual({ path: "a.txt" })
+  })
+
+  test("StreamingToolCallParser surfaces malformed envelopes instead of dropping them silently", () => {
+    const parser = new StreamingToolCallParser("1234abcd", ["read_file", "bash"])
+    const r = parser.feed('checking <agx_call_1234abcd>{"name": read_file, oops }</agx_call_1234abcd> done')
+    expect(r.calls.length).toBe(0)
+    // The malformed envelope is echoed back as visible text with a bounded prefix so
+    // the turn is never empty (the model would otherwise stall waiting for a result).
+    expect(r.visible).toContain("[unparsed tool envelope]")
+    expect(r.visible).toContain('{"name": read_file, oops }')
+    expect(parser.rejectedEnvelopes.length).toBe(1)
+    expect(parser.rejectedEnvelopes[0].reason).toBe("invalid_json")
+
+    // An envelope left open at end of stream is surfaced by flush() too.
+    const p2 = new StreamingToolCallParser("abcd", ["bash"])
+    p2.feed('<agx_call_abcd>{"name":"bash","arg')
+    const fl = p2.flush()
+    expect(fl.calls.length).toBe(0)
+    expect(fl.visible).toContain("[unparsed tool envelope]")
+    expect(p2.rejectedEnvelopes[0].reason).toBe("invalid_json")
+
+    // Valid envelopes are untouched: parse success never produces a rejection note.
+    const p3 = new StreamingToolCallParser("abcd", ["bash"])
+    const ok = p3.feed('<agx_call_abcd>{"name":"bash","arguments":{"command":"ls"}}</agx_call_abcd>')
+    expect(ok.calls.length).toBe(1)
+    expect(ok.visible).toBe("")
+    expect(p3.rejectedEnvelopes.length).toBe(0)
   })
 
   test("StreamingToolCallParser undoes Gemini's auto-linkified URLs in arguments but keeps intentional markdown", () => {
