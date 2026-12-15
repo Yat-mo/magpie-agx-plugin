@@ -646,3 +646,21 @@ describe("gemini-bg3 transient retry", () => {
     }
   })
 })
+
+
+describe("forceMaxEffort override", () => {
+  test("overrides caller low/medium/high effort to Deep Think (max)", () => {
+    const state = {
+      available_models: [{ id: "m_ultra", title: "4 Carbon", mode_category: "MODE_CATEGORY_ULTRA" }],
+    }
+    for (const callerEffort of ["", "low", "medium", "high"]) {
+      const r = resolveModelAndEffort("agx/gemini-4-carbon", callerEffort, state, {
+        defaultMaxEffort: true,
+        forceMaxEffort: true,
+      })
+      expect(r.effort).toBe("max")
+      expect(r.thinkingEnum).toBe("THINKING_LEVEL_DEEP_THINK")
+      expect(r.thinkingNum).toBe(3)
+    }
+  })
+})

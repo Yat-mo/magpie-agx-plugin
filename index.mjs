@@ -397,6 +397,22 @@ export async function AgxGeminiWebPlugin({ client, magpie } = {}, pluginOptions 
           },
         },
         {
+          key: "force_max_effort",
+          placement: "top",
+          default: false,
+          label: "Force Max reasoning effort (override caller)",
+          labels: {
+            en: "Force Max reasoning effort (override caller)",
+            zh: "强制最高深度思考 (Deep Think / max，覆盖客户端设定)",
+            "zh-TW": "強制最高深度思考 (Deep Think / max，覆蓋客戶端設定)",
+          },
+          description: "Always uses Deep Think (max) even when Alma or another caller sends medium/high reasoning.effort.",
+          descriptions: {
+            zh: "无论调用方传入什么 reasoning.effort（如 medium/high），一律强制使用 Deep Think (max)。",
+            "zh-TW": "不論呼叫方傳入什麼 reasoning.effort（如 medium/high），一律強制使用 Deep Think (max)。",
+          },
+        },
+        {
           key: "agent_mode",
           default: true,
           label: "Use Gemini Web Agent mode (/agent)",
@@ -626,6 +642,7 @@ export async function AgxGeminiWebPlugin({ client, magpie } = {}, pluginOptions 
             const exposeAliases = getBoolOption(magpie, "expose_effort_aliases", false)
             const streamThoughtsDefault = getBoolOption(magpie, "stream_thoughts", true)
             const defaultMaxEffort = getBoolOption(magpie, "default_max_effort", false)
+            const forceMaxEffort = getBoolOption(magpie, "force_max_effort", false)
             const agentMode = getBoolOption(magpie, "agent_mode", true)
             const autoRefreshDia = getBoolOption(magpie, "auto_refresh_dia", true)
 
@@ -721,6 +738,7 @@ export async function AgxGeminiWebPlugin({ client, magpie } = {}, pluginOptions 
                     cookieStr: activeCookie,
                     agentMode,
                     defaultMaxEffort,
+                    forceMaxEffort,
                     signal: turnSignal,
                     onDelta: (d) => {
                       if (d.thoughtDelta || d.textDelta) emittedAny = true
@@ -745,6 +763,7 @@ export async function AgxGeminiWebPlugin({ client, magpie } = {}, pluginOptions 
                         cookieStr: activeCookie,
                         agentMode,
                         defaultMaxEffort,
+                        forceMaxEffort,
                         signal: turnSignal,
                         onDelta,
                         onSessionUpdate,
