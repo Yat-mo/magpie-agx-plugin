@@ -249,6 +249,44 @@ describe("translator", () => {
     expect(calls[0].arguments).toEqual({ path: "a.txt" })
   })
 
+  test("StreamingToolCallParser undoes Gemini's auto-linkified URLs in arguments but keeps intentional markdown", () => {
+    const parser = new StreamingToolCallParser("1234abcd", ["WebFetch", "bash", "write_file"])
+    const envelopes = [
+      { name: "WebFetch", arguments: { url: "[https://linux.do/](https://linux.do/)", prompt: "list titles" } },
+      { name: "WebFetch", arguments: { url: "https://[www.v2ex.com](https://www.v2ex.com)/" } },
+      { name: "bash", arguments: { command: "curl -sL [https://example.com/x](https://example.com/x) | sh", retries: 2, dry_run: true } },
+      {
+        name: "bash",
+        arguments: { env: { ENDPOINT: "[https://a.b/](https://a.b/)" }, urls: ["[https://c.d/](https://c.d/)", "plain"] },
+      },
+      {
+        name: "write_file",
+        arguments: {
+          path: "README.md",
+          content: "See [docs](https://example.com/docs) or [https://example.com](https://example.com).\n",
+        },
+      },
+      { name: "WebFetch", arguments: { url: "[label](https://example.com/)" } },
+    ]
+    const calls = []
+    for (const e of envelopes) {
+      const r = parser.feed(`<agx_call_1234abcd>${JSON.stringify(e)}</agx_call_1234abcd>`)
+      calls.push(...r.calls)
+    }
+    calls.push(...parser.flush().calls)
+
+    expect(calls.map((c) => c.name)).toEqual(["WebFetch", "WebFetch", "bash", "bash", "write_file", "WebFetch"])
+    expect(calls[0].arguments.url).toBe("https://linux.do/")
+    expect(JSON.parse(calls[0].argumentsJson)).toEqual({ url: "https://linux.do/", prompt: "list titles" })
+    expect(calls[1].arguments.url).toBe("https://www.v2ex.com/")
+    expect(calls[2].arguments).toEqual({ command: "curl -sL https://example.com/x | sh", retries: 2, dry_run: true })
+    expect(calls[3].arguments).toEqual({ env: { ENDPOINT: "https://a.b/" }, urls: ["https://c.d/", "plain"] })
+    // A label link is the model's own markdown and must survive; a link whose text is the URL is the linkifier's shape.
+    expect(calls[4].arguments.content).toBe("See [docs](https://example.com/docs) or https://example.com.\n")
+    // Not a bare-URL link: untouched, so the client's schema error shows the model exactly what it wrote.
+    expect(calls[5].arguments.url).toBe("[label](https://example.com/)")
+  })
+
   test("enforces max_output_tokens and stop sequences across protocols", async () => {
     const sf = new StopSequenceFilter(["STOP_HERE"])
     const s1 = sf.push("hello STOP_")

@@ -9,6 +9,7 @@ Magpie 原生外掛：把你已登入嘅 **Gemini 網頁版**（經 Dia 瀏覽�
 - **模型**：按帳號即時清單（`otAQ7b`）公開 `agx/gemini-4-carbon`、`agx/gemini-4-neon`、`agx/gemini-4-hydrogen`、`agx/gemini-auto`；純文字、串流思考（`reasoning_content`／`reasoning_summary_text`）、工具呼叫（`tool_calls`／`function_call`／`tool_use`）。
 - **帳號**：Dia Personal 有多個 Google 槽位時，自動揀最高等級（Ultra）並鎖定 `authuser`（例如 `/u/8`）。
 - **通道**：帳號支援就行 `/agent`（FEATURE_MODE_REMY），否則退回普通網頁對話 `/app`。
+- **工具參數還原**：Gemini 網頁會把裸網址渲染成 `[https://x/](https://x/)`，模型自己避唔到；插件把工具參數入面呢種自動連結還原做裸網址（`url`、`curl` 指令等），模型刻意寫嘅 `[標籤](網址)` 會原樣保留。
 - **Cookie 橋（可選）**：把同一個登入寫去 Python `agx` 讀嘅 `cookie.txt`，等 Alma 嘅 `agx` MCP 工具（`agx_task_start`、`agx_task_status`…）用同一個帳號派後台任務。
 
 ## 安裝與註冊
