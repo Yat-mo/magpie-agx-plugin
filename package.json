@@ -1,6 +1,6 @@
 {
   "name": "magpie-agx-gemini-web",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Magpie provider plugin bridging Gemini Web Agent (gemini.google.com/agent) via Dia/Chromium session cookies to OpenAI Responses, Chat Completions, and Anthropic Messages.",
   "type": "module",
   "main": "./opencode.mjs",
