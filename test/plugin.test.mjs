@@ -479,7 +479,7 @@ describe("AgxGeminiWebPlugin integration", () => {
           },
         },
       },
-      magpie: { option: () => undefined },
+      magpie: { option: (_provider, key) => (key === "agx_cookie_bridge" ? false : undefined) },
     })
 
     const cfg = {}
@@ -540,6 +540,107 @@ describe("AgxGeminiWebPlugin integration", () => {
       expect(data.output_text).toBe("Pong from Gemini Web!")
       expect(subAttempts).toBe(2)
       expect(savedAuths.some((a) => String(a.access || "").includes("__Secure-1PSIDTS=new_ts_val"))).toBe(true)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+})
+
+
+describe("gemini-bg3 transient retry", () => {
+  const okPayload = () =>
+    ")]}\'\n" +
+    JSON.stringify([
+      {
+        data: {
+          generate: {
+            phase: "COMPLETED",
+            turn: {
+              response: {
+                modelResponses: [{ markdownResponse: "Recovered!" }],
+              },
+            },
+          },
+        },
+      },
+    ])
+
+  const baseState = {
+    logged_in: true,
+    graphql_xsrf: "xsrf_ok",
+    rpc_prefix: "/_/BardChatUi/data",
+    bl: "boq_test",
+    account_locale: "en-US",
+    available_models: [{ id: "mode_pro", title: "Pro", subtitle: "Gemini 4" }],
+  }
+
+  test("retries transient fetch network error and succeeds on next attempt", async () => {
+    const origFetch = globalThis.fetch
+    let calls = 0
+    globalThis.fetch = async () => {
+      calls++
+      if (calls === 1) throw new TypeError("socket hang up")
+      return new Response(okPayload(), { status: 200 })
+    }
+    try {
+      const res = await streamGeminiTurn({
+        prompt: "hi",
+        model: "gemini-4-carbon",
+        state: baseState,
+        cookieStr: "__Secure-1PSID=test",
+        maxTransientRetries: 2,
+        retryBaseDelayMs: 0,
+      })
+      expect(calls).toBe(2)
+      expect(res.text).toBe("Recovered!")
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  test("retries HTTP 503 with zero output and succeeds on next attempt", async () => {
+    const origFetch = globalThis.fetch
+    let calls = 0
+    globalThis.fetch = async () => {
+      calls++
+      if (calls === 1) return new Response("Service Unavailable", { status: 503 })
+      return new Response(okPayload(), { status: 200 })
+    }
+    try {
+      const res = await streamGeminiTurn({
+        prompt: "hi",
+        model: "gemini-4-carbon",
+        state: baseState,
+        cookieStr: "__Secure-1PSID=test",
+        maxTransientRetries: 2,
+        retryBaseDelayMs: 0,
+      })
+      expect(calls).toBe(2)
+      expect(res.text).toBe("Recovered!")
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  test("does not retry HTTP 401 auth errors", async () => {
+    const origFetch = globalThis.fetch
+    let calls = 0
+    globalThis.fetch = async () => {
+      calls++
+      return new Response("Unauthorized", { status: 401 })
+    }
+    try {
+      await expect(
+        streamGeminiTurn({
+          prompt: "hi",
+          model: "gemini-4-carbon",
+          state: baseState,
+          cookieStr: "__Secure-1PSID=test",
+          maxTransientRetries: 2,
+          retryBaseDelayMs: 0,
+        }),
+      ).rejects.toThrow()
+      expect(calls).toBe(1)
     } finally {
       globalThis.fetch = origFetch
     }
