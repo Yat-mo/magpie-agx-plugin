@@ -35,6 +35,9 @@ Magpie 原生外掛：把你已登入嘅 **Gemini 網頁版**（經 Dia 瀏覽�
 | `expose_effort_aliases` | `false` | 額外公開 `-max`／`-xhigh` 模型別名。 |
 | `agx_cookie_bridge` | `true` | 每次刷新／匯入後把 cookie 寫去 agx 嘅 cookie 檔（0600）。 |
 | `agx_cookie_bridge_path` | 空 | 覆寫寫入位置；留空＝`~/.config/agx/cookie.txt`（跟 `$AGX_HOME`／`$XDG_CONFIG_HOME`）。 |
+| `authuser` | 空 | 優先鎖定嘅帳號 slot（`/u/N`，例如 `"8"`）；留空＝自動探索。冇 UI 掣，要寫入 `~/.config/magpie/plugins.json` 該插件條目嘅 `options`（例 `"options": {"authuser": "8"}`），Magpie 會熱重載。 |
+
+**配額輪替**：同一個 cookie 罐入面可以有多個 Google 帳號，Gemini Web 嘅 code=8（Resource exhausted）係**計喺單一 `/u/N` slot**，唔係成個登入態。插件收到 code=8 而且未輸出過任何字時，會把該 slot 標入 30 分鐘冷靜期（只在記憶體，重啟即清），跳過佢重新探索並用下一個健康帳號重試一次；log 會記一行 `[agx] quota code=8 on /u/6; cooling 30 min, rotated to /u/8`。冷靜期內嘅請求直接用健康帳號，冷靜期過後優先返回 pin 嘅 slot。冷靜期以 `rpc_prefix`（頁面 `eptZe`，即實際會打嘅 slot）為準，`authuser` 只作後備。全部 slot 都在冷靜期時先會回 429。
 
 ## Cookie 橋：畀 Python agx 任務執行時使用
 

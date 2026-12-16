@@ -19,6 +19,7 @@ import {
 import {
   GraphQLArrayStreamParser,
   IncrementalFrameDeltaTracker,
+  authuserSlotOf,
   buildExt525001261,
   extractFrameSnapshot,
   parseWizGlobalData,
@@ -27,6 +28,7 @@ import {
   scoreAccountState,
   streamGeminiTurn,
 } from "../lib/gemini-bg3.mjs"
+import { createQuotaCooldowns } from "../lib/quota-cooldown.mjs"
 import {
   StopSequenceFilter,
   StreamingToolCallParser,
@@ -276,6 +278,79 @@ describe("gemini-bg3", () => {
     expect(res.cookieChanged).toBe(true)
     expect(calls).toEqual(["0", "1", "2"])
     expect(scoreAccountState(slots["2"])).toBeGreaterThan(scoreAccountState(slots["1"]))
+  })
+
+  test("discoverBestSession steps around quota-cooled slots but still walks the range", async () => {
+    // Contiguous slots: the walk treats any slot whose page reports a different
+    // authuser (slot 3 here) as the out-of-range bounce that ends discovery.
+    const slots = {
+      "0": { logged_in: true, authuser: "0", gaia_id: "g0", email: "free@example.com", agent_supported: false, available_models: [] },
+      "1": { logged_in: true, authuser: "1", gaia_id: "g1", email: "burned@example.com", agent_supported: true, available_models: [{ id: "m1", title: "Carbon", description: "4 Carbon", mode_category: "MODE_CATEGORY_ULTRA" }] },
+      "2": { logged_in: true, authuser: "2", gaia_id: "g2", email: "ultra@example.com", agent_supported: true, available_models: [{ id: "m2", title: "Carbon", description: "4 Carbon", mode_category: "MODE_CATEGORY_ULTRA" }] },
+      "3": { logged_in: true, authuser: "0", gaia_id: "g0", email: "free@example.com", agent_supported: false, available_models: [] },
+    }
+    const calls = []
+    const syncFn = async (cookie, { authuser }) => {
+      calls.push(authuser)
+      return { state: slots[authuser] || slots["0"], cookieStr: cookie, cookieChanged: false }
+    }
+    const callsFor = async (opts) => {
+      calls.length = 0
+      return discoverBestSession("SAPISID=a", { syncFn, ...opts })
+    }
+
+    const stepped = await callsFor({ skipAuthusers: ["1"] })
+    expect(stepped.state.authuser).toBe("2")
+    expect(calls).toEqual(["0", "1", "2"]) // cooled slot is still probed → range end stays detectable
+
+    calls.length = 0
+    const pinnedButCooled = await callsFor({ preferredAuthuser: "1", skipAuthusers: ["1"] })
+    expect(pinnedButCooled.state.authuser).toBe("2")
+    expect(calls).toEqual(["0", "1", "2"]) // a cooled pin degrades to discovery instead of a direct lock-on
+
+    calls.length = 0
+    let err = null
+    try {
+      await callsFor({ skipAuthusers: ["0", "1", "2"] })
+    } catch (e) {
+      err = e
+    }
+    expect(err?.code).toBe("rate_limit_exceeded")
+    expect(err?.status).toBe(429)
+    expect(err?.message).toContain("/u/1")
+    expect(calls).toEqual(["0", "1", "2", "3"]) // every slot still visited once before giving up
+  })
+})
+
+describe("quota-cooldown", () => {
+  test("authuserSlotOf keys on the rpc_prefix the turn will use, not the authuser label", () => {
+    expect(authuserSlotOf({ rpc_prefix: "/u/6/_/BardChatUi/", authuser: "8" })).toBe("6")
+    expect(authuserSlotOf({ rpc_prefix: "", authuser: "8" })).toBe("8")
+    expect(authuserSlotOf({ authuser: 8 })).toBe("8")
+    expect(authuserSlotOf({})).toBe("")
+  })
+
+  test("marks a slot, expires lazily, and reports the active set without a timer", () => {
+    let t = 1_000_000
+    const cd = createQuotaCooldowns({ ttlMs: 60_000, now: () => t })
+
+    expect(cd.isCooling("6")).toBe(false)
+    expect(cd.mark(" 6 ")).toBe("6")
+    expect(cd.isCooling("6")).toBe(true)
+    expect(cd.isCooling(6)).toBe(true) // numeric slots normalise too
+    expect(cd.mark("")).toBe("") // no slot → no entry
+    expect([...cd.activeSet()]).toEqual(["6"])
+
+    t += 60_000 // exactly at expiry → evicted on lookup
+    expect(cd.isCooling("6")).toBe(false)
+    expect(cd.activeSet().size).toBe(0)
+
+    cd.mark("8")
+    cd.mark("6")
+    expect([...cd.activeSet()].sort()).toEqual(["6", "8"])
+    expect(cd.clear("8")).toBe(true)
+    expect([...cd.activeSet()]).toEqual(["6"])
+    expect(cd.clear("never-marked")).toBe(false)
   })
 })
 

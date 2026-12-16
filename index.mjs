@@ -33,11 +33,13 @@ import {
 } from "./lib/agx-cookie-bridge.mjs"
 import {
   AgxUpstreamError,
+  authuserSlotOf,
   discoverBestSession,
   scoreAccountState,
   streamGeminiTurn,
   syncSession,
 } from "./lib/gemini-bg3.mjs"
+import { createQuotaCooldowns } from "./lib/quota-cooldown.mjs"
 import {
   buildModelsListResponse,
   buildProtocolErrorResponse,
@@ -156,6 +158,14 @@ export async function AgxGeminiWebPlugin({ client, magpie } = {}, pluginOptions 
   // In-memory cache of the latest synced state per account to avoid redundant HTML fetches
   const sessionCache = new Map()
   let lastDiaRefreshAt = 0
+  // authuser → cooling until. Filled when Gemini Web answers code=8 for that
+  // /u/N slot; consulted by resolveSession/tryRefreshFromDia so a burned-out
+  // account stops being selected without unpinning it in config.
+  const quotaCooldowns = createQuotaCooldowns()
+  const quotaRotationLog = (from, to) =>
+    magpie?.log?.(
+      `[agx] quota code=8 on /u/${from}; cooling ${Math.round(quotaCooldowns.ttlMs / 60000)} min, rotated to /u/${to}`,
+    )
 
   // Export the live session to the Python agx CLI's cookie file so its MCP task
   // runtime (agx_task_start …) can reuse this plugin's login. Never throws into
@@ -216,26 +226,38 @@ export async function AgxGeminiWebPlugin({ client, magpie } = {}, pluginOptions 
     const { cookieStr, authuser, meta } = extractRawCookieFromAuth(stored)
     if (!cookieStr || !hasCoreGoogleCookies(cookieStr)) return null
 
+    const skip = quotaCooldowns.activeSet()
     const needsAutoUpgrade =
       !pinnedAuthuser &&
       !meta.authuser_auto_checked &&
       authuser === "0" &&
       scoreAccountState(meta) < 300
+    // The account we would otherwise lock onto is quota-cooled → rediscover
+    // around it instead of returning the same exhausted slot.
+    const preferredAuthuser = pinnedAuthuser || authuser
+    const preferredBlocked = Boolean(preferredAuthuser) && skip.has(String(preferredAuthuser))
 
     const cacheKey = stored.accountId || meta.email || "default"
     const cached = sessionCache.get(cacheKey)
 
-    if (!forceSync && !needsAutoUpgrade && cached && cached.cookieStr === cookieStr && isStateFresh(cached.state)) {
+    if (
+      !forceSync &&
+      !needsAutoUpgrade &&
+      cached &&
+      cached.cookieStr === cookieStr &&
+      isStateFresh(cached.state) &&
+      !quotaCooldowns.isCooling(authuserSlotOf(cached.state))
+    ) {
       return { cookieStr: cached.cookieStr, state: cached.state, meta: { ...meta, ...cached.state } }
     }
-    if (!forceSync && !needsAutoUpgrade && hasUsableState(meta)) {
+    if (!forceSync && !needsAutoUpgrade && hasUsableState(meta) && !quotaCooldowns.isCooling(authuserSlotOf(meta))) {
       sessionCache.set(cacheKey, { cookieStr, state: meta })
       return { cookieStr, state: meta, meta }
     }
 
-    const synced = needsAutoUpgrade
-      ? await discoverBestSession(cookieStr, { signal })
-      : await syncSession(cookieStr, { authuser: pinnedAuthuser || authuser, signal })
+    const synced = needsAutoUpgrade || preferredBlocked
+      ? await discoverBestSession(cookieStr, { signal, skipAuthusers: skip })
+      : await syncSession(cookieStr, { authuser: preferredAuthuser, signal })
     const nextState = { ...synced.state, authuser_auto_checked: true }
     const nextMeta = { ...meta, ...nextState }
     sessionCache.set(cacheKey, { cookieStr: synced.cookieStr, state: nextState })
@@ -257,10 +279,12 @@ export async function AgxGeminiWebPlugin({ client, magpie } = {}, pluginOptions 
     const profile = String(meta.profile || defaultProfile || "Default")
     const extracted = await extractBrowserGoogleSession({ browser, profile })
 
+    const skip = quotaCooldowns.activeSet()
+    const pinnedBlocked = Boolean(pinnedAuthuser) && skip.has(String(pinnedAuthuser))
     let synced
-    if (pinnedAuthuser) {
+    if (pinnedAuthuser && !pinnedBlocked) {
       synced = await discoverBestSession(extracted.cookieStr, { preferredAuthuser: pinnedAuthuser, signal })
-    } else if (meta.authuser && meta.authuser_auto_checked) {
+    } else if (meta.authuser && meta.authuser_auto_checked && !skip.has(String(meta.authuser))) {
       const direct = await syncSession(extracted.cookieStr, { authuser: String(meta.authuser), signal })
       const sameAccount =
         (meta.gaia_id && direct.state.gaia_id === meta.gaia_id) ||
@@ -272,10 +296,11 @@ export async function AgxGeminiWebPlugin({ client, magpie } = {}, pluginOptions 
           preferredGaiaId: meta.gaia_id || "",
           preferredEmail: meta.email || "",
           signal,
+          skipAuthusers: skip,
         })
       }
     } else {
-      synced = await discoverBestSession(extracted.cookieStr, { signal })
+      synced = await discoverBestSession(extracted.cookieStr, { signal, skipAuthusers: skip })
     }
 
     const cacheKey = synced.state.email || stored?.accountId || "default"
@@ -728,8 +753,12 @@ export async function AgxGeminiWebPlugin({ client, magpie } = {}, pluginOptions 
                 return result
               }
 
-              try {
-                return noteEmptyTurn(
+              const trackOutput = (d) => {
+                if (d.thoughtDelta || d.textDelta) emittedAny = true
+                return onDelta?.(d)
+              }
+              const attemptTurn = async (delta = trackOutput) =>
+                noteEmptyTurn(
                   await streamGeminiTurn({
                     prompt,
                     model,
@@ -740,13 +769,13 @@ export async function AgxGeminiWebPlugin({ client, magpie } = {}, pluginOptions 
                     defaultMaxEffort,
                     forceMaxEffort,
                     signal: turnSignal,
-                    onDelta: (d) => {
-                      if (d.thoughtDelta || d.textDelta) emittedAny = true
-                      return onDelta?.(d)
-                    },
+                    onDelta: delta,
                     onSessionUpdate,
                   }),
                 )
+
+              try {
+                return await attemptTurn()
               } catch (err) {
                 if (!emittedAny && err?.signIn === "expired" && autoRefreshDia && !turnSignal?.aborted) {
                   const ref = await tryRefreshFromDia(freshStored, { signal: turnSignal }).catch(() => null)
@@ -754,21 +783,22 @@ export async function AgxGeminiWebPlugin({ client, magpie } = {}, pluginOptions 
                     activeCookie = ref.cookieStr
                     activeState = ref.state
                     sess = { cookieStr: activeCookie, state: activeState }
-                    return noteEmptyTurn(
-                      await streamGeminiTurn({
-                        prompt,
-                        model,
-                        effort,
-                        state: activeState,
-                        cookieStr: activeCookie,
-                        agentMode,
-                        defaultMaxEffort,
-                        forceMaxEffort,
-                        signal: turnSignal,
-                        onDelta,
-                        onSessionUpdate,
-                      }),
-                    )
+                    return await attemptTurn(onDelta)
+                  }
+                }
+                // code=8 is per /u/N slot, not per cookie jar: cool this account and
+                // retry once on the next healthy one — no Dia/Keychain round trip.
+                if (!emittedAny && err?.code === "rate_limit_exceeded" && !turnSignal?.aborted && activeState?.authuser != null) {
+                  const from = authuserSlotOf(activeState)
+                  quotaCooldowns.mark(from)
+                  const next = await resolveSession(freshStored, { forceSync: true, signal: turnSignal }).catch(() => null)
+                  const to = next ? authuserSlotOf(next.state) : ""
+                  if (to && to !== from) {
+                    activeCookie = next.cookieStr
+                    activeState = next.state
+                    sess = { cookieStr: activeCookie, state: activeState }
+                    quotaRotationLog(from, to)
+                    return await attemptTurn(onDelta)
                   }
                 }
                 throw err
